@@ -1,0 +1,141 @@
+// Prisma sobre Supabase (Postgres).
+// Dos URLs obligatorias:
+//   - url:       pooler 6543 (?pgbouncer=true&connection_limit=1) — runtime
+//   - directUrl: conexión directa 5432 — migraciones
+// Sin directUrl, `prisma migrate` falla contra el pooler.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Nota de diseño:
+// Los 18 frentes y las 6 practice areas NO están en la base.
+// Viven tipados en src/lib/practice-areas.ts. Acá referenciamos
+// frentes por su id (string), sin FK a una tabla de frentes.
+// ─────────────────────────────────────────────────────────────
+
+/// Persona que inició sesión (lo que referencia la cookie participant_id).
+/// El admin NO es un flag: se resuelve comparando `nombre` con ADMIN_NAME
+/// en el servidor.
+model Participante {
+  id       String    @id @default(cuid())
+  nombre   String    @unique
+  creadoEl DateTime  @default(now())
+  encuesta Encuesta?
+}
+
+enum EstadoEncuesta {
+  borrador
+  enviada
+}
+
+/// Una encuesta por participante.
+model Encuesta {
+  id             String         @id @default(cuid())
+  participante   Participante   @relation(fields: [participanteId], references: [id], onDelete: Cascade)
+  participanteId String         @unique
+  estado         EstadoEncuesta @default(borrador)
+
+  /// Snapshot parcial del wizard para el autosave (puede cerrar y volver).
+  borrador Json?
+
+  // Paso D — Punto de falla
+  frenteFallaId      String?
+  frenteFallaDetalle String?
+
+  // Paso F — Lo que no entra en ningún frente
+  porcentajeFuera Int?
+  categoriasFuera String[] @default([])
+  otroTexto       String?
+
+  respuestas      RespuestaFrente[]
+  reconocimientos ReconocimientoFrente[]
+
+  creadaEl      DateTime  @default(now())
+  actualizadaEl DateTime  @updatedAt
+  enviadaEl     DateTime?
+}
+
+/// Filas hijas de Encuesta: una por frente marcado con Sí en el Paso A.
+/// Los frentes en No no generan fila.
+model RespuestaFrente {
+  id         String   @id @default(cuid())
+  encuesta   Encuesta @relation(fields: [encuestaId], references: [id], onDelete: Cascade)
+  encuestaId String
+  frenteId   String
+
+  puntos Int   @default(0)
+  /// Calculado (puntos/100) y PERSISTIDO al enviar. No se recalcula por render.
+  peso   Float @default(0)
+
+  // Detalle del Paso C — sólo para frentes con >= 15 puntos.
+  nivel        String?
+  frecuencia   String?
+  entregable   String?
+  campoAbierto String?
+
+  @@unique([encuestaId, frenteId])
+}
+
+/// Paso E — Quién sabe de qué. Una fila por (encuesta, frente).
+model ReconocimientoFrente {
+  id         String   @id @default(cuid())
+  encuesta   Encuesta @relation(fields: [encuestaId], references: [id], onDelete: Cascade)
+  encuestaId String
+  frenteId   String
+
+  /// null = "no sé a quién".
+  nombreReferente String?
+
+  @@unique([encuestaId, frenteId])
+}
+
+enum TipoOverride {
+  agregado
+  eliminado
+}
+
+/// Instancia 2 — corrección manual del admin.
+/// Se guarda como override SIN pisar el dato original de la encuesta.
+/// Se referencia por `nombre` (no por FK) para poder agregar a mano
+/// cualquier nombre del roster aunque no tenga encuesta cargada.
+/// Mover un chip = eliminado en el frente origen + agregado en el destino.
+model Override {
+  id       String       @id @default(cuid())
+  frenteId String
+  nombre   String
+  tipo     TipoOverride
+  creadoEl DateTime     @default(now())
+
+  @@unique([frenteId, nombre])
+}
+
+enum ColumnaClasificacion {
+  sin_clasificar
+  esta_bien
+  le_sobran
+  le_falta
+}
+
+/// Instancia 3 — clasificación kanban. Una fila por frente.
+model Clasificacion {
+  id            String               @id @default(cuid())
+  frenteId      String               @unique
+  columna       ColumnaClasificacion @default(sin_clasificar)
+  nota          String?
+  actualizadaEl DateTime             @updatedAt
+}
+
+/// Estado global del ejercicio (fila única, id = 1).
+/// `encuestaCerrada` congela la edición de todas las encuestas.
+model Config {
+  id              Int     @id @default(1)
+  encuestaCerrada Boolean @default(false)
+}
